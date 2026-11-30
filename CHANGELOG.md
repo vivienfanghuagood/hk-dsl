@@ -6,6 +6,9 @@ The next version's notes collect here until it is released.
 
 ## Unreleased
 
+- `hk.ops.attn_k3` (gfx1100's DiT attention, `sgld_attn`) is deterministic run to run when the sequence length is not a
+  multiple of 128, as Qwen-Image's 1024x1024 is (4096 image tokens + text). The last Q block's recomputed rows were
+  stored by two workgroups whose copies could differ in the last bit; now only one stores them. Same speed.
 - CI: the gfx950-vllm tier runs in vLLM's v0.34.0 release image, pinned by digest, instead of a nightly that no longer exists.
 - `HK_VLLM_MOE` works on vLLM 0.34. Its MoE GEMM takes vLLM's new `A_is_sorted` / `C_is_sorted` arguments and leaves
   calls that set them to vLLM. On 0.34 the engine contract failed and turned the route off on every arch; 0.33 and

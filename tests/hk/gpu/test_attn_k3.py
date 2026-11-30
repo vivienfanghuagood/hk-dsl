@@ -71,3 +71,25 @@ def test_sdpa_routes_non_causal_d128_to_k3_when_enabled(monkeypatch):
     assert torch.equal(o, K3.attention(q, k, v))
     S.scaled_dot_product_attention(q, k, v, is_causal=True)            # causal: hk.ops.attn's
     assert S.STATS["k3"] == before + 1
+
+
+@pytest.mark.parametrize("bnhd", [False, True], ids=["bhnd", "bnhd"])
+@pytest.mark.parametrize("b,n", [(1, 4141), (2, 4141), (1, 4166)])
+def test_k3_is_deterministic_where_the_last_q_block_backs_up(b, n, bnhd):
+    """N not a multiple of 128: the last Q block backs up and recomputes rows the block before
+    holds, grouped with other neighbours, and the lazy rescale is a group's decision. Keys that
+    grow along the sequence and queries at uneven scales make it rescale mid-sequence, where the
+    two copies differ in the last bit; storing both made every run differ at Qwen-Image's
+    1024^2 shape (24 heads, 4096 + text tokens). 24 heads: both the full and the split units."""
+    g = torch.Generator(device="cuda").manual_seed(3)
+    shape = (b, n, 24, 128) if bnhd else (b, 24, n, 128)
+    q, k, v = (torch.randn(shape, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(3))
+    seq = 1 if bnhd else 2
+    grow = torch.linspace(0.5, 3.0, n, device="cuda").view([n if i == seq else 1 for i in range(4)])
+    k = (k.float() * grow).bfloat16()
+    q = (q.float() * (1 + 3 * torch.rand(q.shape[:-1] + (1,), device="cuda", generator=g))).bfloat16()
+    if bnhd:
+        q, k, v = (t.transpose(1, 2) for t in (q, k, v))
+    ref = K3.attention(q, k, v).clone()
+    _attn_ref.check(ref, _attn_ref.attention64(q, k, v))
+    assert all(torch.equal(ref, K3.attention(q, k, v)) for _ in range(20))
