@@ -18,7 +18,8 @@ place. Both are addressed as (batch', 1, N, heads' * 128): BHND is batch' =
 B * H, heads' = 1; BNHD is batch' = B, heads' = H.
 
 Any N >= 128 (Q) and N_kv >= 32: the last Q block backs up to end at N and
-recomputes the overlap (idempotent: a row's output depends on that row only),
+recomputes the overlap, which only it stores (the block before stops where it starts: the lazy
+rescale is a warp's decision, so a row computed in two blocks can differ in the last bit),
 the last KV block masks its rows past N_kv, and V^T is zero-padded to a
 multiple of 128: vt_kernel converts the whole 128-row chunks (its loads are not
 bounded by the view's rows, so it is never pointed past N_kv) and torch the last
@@ -149,7 +150,13 @@ def attn_kernel(name: str = "attn_k3", *, kv_block: int = KV_BLOCK, warps: int =
 
         wid = hk.arch.warp_id()
         # the last Q block backs up to end at n_q
-        q_row = hk.min((blk % nqb) * q_tile, n_q - q_tile) + wid * q_block
+        q_start = hk.min((blk % nqb) * q_tile, n_q - q_tile)
+        q_row = q_start + wid * q_block
+        # the rows this block owns: up to the next block's first, so a row the backed-up last
+        # block recomputes is stored once. Two blocks group a row with different neighbours, and
+        # the lazy rescale is a group's decision, so the two copies can differ in the last bit:
+        # storing both made the output depend on which workgroup finished last.
+        own = _owned_rows(blk, nqb, q_start, n_q, q_tile) - wid * q_block
         q_r = [q[hk.elem_coord(bb, 0, q_row, col0 + 16 * kk)].load(ty_q) for kk in range(d_frags)]
 
         o_c = [hk.zeros(ty_o) for _ in range(d_frags)]
@@ -238,10 +245,20 @@ def attn_kernel(name: str = "attn_k3", *, kv_block: int = KV_BLOCK, warps: int =
         if is_s == 0:
             for i, c in enumerate(o_c):
                 c /= l_run
-                o[hk.elem_coord(bb, 0, q_row, col0 + 16 * i)].store(hk.transpose(c))
+                o[hk.elem_coord(bb, 0, q_row, col0 + 16 * i)].store(hk.transpose(c), bounded=own)
 
     return _dsl.kernel(body, warps=warps, name=name, grid=lambda p: (p.wu.cols, 1, 1),
                        max_vgprs=max_vgprs, min_occupancy=1)
+
+
+def _owned_rows(blk, nqb, start, n_q, q_tile):
+    """How many of Q block `blk`'s rows (from `start`) it stores: those before the next block's
+    first row. The last block, backed up to end at n_q, stores all of its own; the block before it
+    stops where that one starts. q_tile everywhere when n_q is a multiple of q_tile."""
+    import hk  # noqa: PLC0415
+
+    qb = blk % nqb
+    return hk.min((qb + 1) * q_tile, n_q - q_tile) - start + q_tile * ((qb + 1) // nqb)
 
 
 def combine_kernel(name: str = "attn_k3_combine", warps: int = 8):
@@ -263,7 +280,9 @@ def combine_kernel(name: str = "attn_k3_combine", warps: int = 8):
         heads = o.cols // HEAD_DIM
         ob = head // heads
         col0 = (head % heads) * HEAD_DIM
-        row = hk.min((blk % nqb) * (16 * warps), o.rows - 16 * warps) + wid * 16
+        start = hk.min((blk % nqb) * (16 * warps), o.rows - 16 * warps)
+        row = start + wid * 16
+        own = _owned_rows(blk, nqb, start, o.rows, 16 * warps) - wid * 16
         base = tb * parts * (16 * warps) + wid * 16
         m = hk.neg_infty(vc)
         for p in range(parts):
@@ -282,7 +301,7 @@ def combine_kernel(name: str = "attn_k3_combine", warps: int = 8):
             x *= w
             acc += x
         acc /= lsum
-        o[hk.elem_coord(ob, 0, row, col0)] = acc
+        o[hk.elem_coord(ob, 0, row, col0)].store(acc, bounded=own)
 
     return hk.kernel(body, warps=warps, name=name, grid=lambda p: (p.wc.cols, 1, 1))
 
