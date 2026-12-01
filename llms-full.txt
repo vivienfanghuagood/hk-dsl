@@ -5755,8 +5755,6 @@ are bounded: any non-empty length. head_dim is 64 or 128 on both.
 hk.ops.scaled_mm(a, b, scale_a, scale_b, *, bias=None, out=None, accumulate: bool = False)
 ```
 
-*Changed after 0.9.24*: new parameter `accumulate`
-
 bf16 (A @ B.T) * scale_a * scale_b (+ bias), fp8 operands, fp32
 accumulate: torch._scaled_mm's product with hk.ops.matmul's layout.
 
@@ -5806,8 +5804,6 @@ assignment. Anything the kernel does not cover is forwarded to torch.
 hk.ops.attn_bwd.attention(q, k, v, *, causal: bool = False, scale: Optional[float] = None)
 ```
 
-*New after 0.9.24* (the `hk.ops.attn_bwd` module is not in the 0.9.24 wheel)
-
 Flash attention with a backward, for training: (B, S, H, D) bf16 q and (B, S, H_kv, D)
 k, v (MHA or GQA) -> o (B, S, H, D), differentiable in q, k and v.
 
@@ -5827,8 +5823,6 @@ summed over its query heads inside the kernels.
 hk.ops.attn_bwd.why_unsupported(q, k, v) -> str
 ```
 
-*New after 0.9.24* (the `hk.ops.attn_bwd` module is not in the 0.9.24 wheel)
-
 Why `attention` cannot run these operands, or ''.
 
 ### `hk.ops.fp8_cast.cast_transpose`
@@ -5836,8 +5830,6 @@ Why `attention` cannot run these operands, or ''.
 ```python
 hk.ops.fp8_cast.cast_transpose(x, scale, amax, *, dtype='e4m3', pad: int = 64, scale_inv=None, out=None)
 ```
-
-*New after 0.9.24* (the `hk.ops.fp8_cast` module is not in the 0.9.24 wheel)
 
 (rowwise (M, N) with row stride N + pad, columnwise (N, M)) of bf16 x (M, N), fp8 of x * scale;
 amax <- max(amax, max |x|) in place; scale_inv <- 1 / scale if given. M a multiple of 128,
@@ -5848,8 +5840,6 @@ N of 64; `dtype` "e4m3" or "e5m2".
 ```python
 hk.ops.fp8_cast.swiglu_bwd_cast_transpose(g, y, scale, amax, *, dtype='e5m2', pad: int = 64, pad_col: int = 0, scale_inv=None, out=None, **knobs)
 ```
-
-*New after 0.9.24* (the `hk.ops.fp8_cast` module is not in the 0.9.24 wheel)
 
 Megatron's swiglu_back(g, y) cast to fp8 in the same pass: g (M, F) and y (M, 2F) bf16 ->
 (rowwise (M, 2F), row stride 2F + pad; columnwise (2F, M), row stride M + pad_col); amax <-
