@@ -10487,6 +10487,7 @@
 "RAISED": {},
 "ROLES": {},
 "SPLIT": {},
+"Sequence": {},
 "_QUARK_HAS": {},
 "_checker": {
 "params": [
@@ -10820,7 +10821,8 @@
 "params": [
 "engine_sig",
 "standin",
-"what"
+"what",
+"newer"
 ]
 },
 "signature": {
@@ -11286,6 +11288,99 @@
 "sys": {},
 "tempfile": {},
 "time": {}
+},
+"hk.integration.megatron": {
+"PAD": {},
+"_CALLS": {},
+"_CUR_MLP": {},
+"_INSTALLERS": {},
+"_REPORT_AT": {},
+"_count": {
+"params": [
+"key"
+]
+},
+"_install_attention": {
+"params": [
+"impl"
+]
+},
+"_install_fc1_bwd": {
+"params": []
+},
+"_install_lmhead_wgrad": {
+"params": []
+},
+"_install_te_ce": {
+"params": [
+"argv"
+]
+},
+"_is_padded": {
+"params": [
+"t"
+]
+},
+"_log": {
+"params": [
+"msg"
+]
+},
+"_pad_rows": {
+"params": [
+"rows",
+"cols",
+"device"
+]
+},
+"_padded_f8": {
+"params": [
+"row",
+"col",
+"scale_inv",
+"quantizer",
+"shape"
+]
+},
+"_report": {
+"params": [
+"when"
+]
+},
+"_route_gemm": {
+"params": [
+"te_gemm"
+]
+},
+"_sdpa": {
+"params": [
+"q",
+"k",
+"v",
+"causal",
+"scale"
+]
+},
+"_swiglu_function": {
+"params": []
+},
+"annotations": {},
+"install": {
+"params": [
+"env",
+"argv"
+]
+},
+"main": {
+"params": [
+"argv"
+]
+},
+"math": {},
+"os": {},
+"runpy": {},
+"switches": {},
+"sys": {}
 },
 "hk.integration.newop": {
 "MODULE": {},
@@ -12920,6 +13015,7 @@
 "BLOCK16_MAX_TOKENS": {},
 "BLOCK16_MAX_TOKENS_AT": {},
 "Callable": {},
+"NEWER_PARAMS": {},
 "Optional": {},
 "PATCH": {},
 "PREFIXES": {},
@@ -12982,7 +13078,9 @@
 "use_int4_w4a16",
 "per_channel_quant",
 "block_shape",
-"B_bias"
+"B_bias",
+"A_is_sorted",
+"C_is_sorted"
 ]
 },
 "revert": {
@@ -14199,7 +14297,8 @@
 "scale_a",
 "scale_b",
 "bias",
-"out"
+"out",
+"accumulate"
 ]
 },
 "sdpa": {},
@@ -14480,7 +14579,8 @@
 "min_occupancy",
 "bnhd",
 "heads_first",
-"warp_skip"
+"warp_skip",
+"lse"
 ]
 },
 "bf16": {},
@@ -14501,6 +14601,146 @@
 "k",
 "v",
 "causal"
+]
+}
+},
+"hk.ops.attn_bwd": {
+"ARCHES": {},
+"DELTA_WARPS": {},
+"HEAD_DIMS": {},
+"LOG2E": {},
+"MIN_SEQ": {},
+"NEG_INF": {},
+"Optional": {},
+"_Attention": {
+"methods": {
+"fn": null
+}
+},
+"_FWD": {},
+"_KERNELS": {},
+"_SCHEDULES": {},
+"__all__": {},
+"_as_sbhd": {
+"params": [
+"t"
+]
+},
+"_bnhd": {
+"params": [
+"t"
+]
+},
+"_derive": {
+"params": [
+"head_dim",
+"q_block",
+"kv_block",
+"warps",
+"vt_d_chunk",
+"qk_tiles",
+"pv_tiles",
+"chunks_a_warp"
+]
+},
+"_empty_sbhd": {
+"params": [
+"b",
+"s",
+"h",
+"d",
+"like"
+]
+},
+"_fold": {
+"params": [
+"t"
+]
+},
+"_function": {
+"params": []
+},
+"_is_sbhd": {
+"params": [
+"t"
+]
+},
+"_kernels": {
+"params": [
+"head_dim",
+"causal",
+"scale",
+"n"
+]
+},
+"_pad": {
+"params": [
+"n"
+]
+},
+"attention": {
+"params": [
+"q",
+"k",
+"v",
+"causal",
+"scale"
+]
+},
+"bf16": {},
+"delta_kernel": {
+"params": [
+"name",
+"head_dim",
+"warps",
+"bnhd"
+]
+},
+"dkv_kernel": {
+"params": [
+"name",
+"mode",
+"head_dim",
+"kv_rows",
+"q_block",
+"warps",
+"causal",
+"scale",
+"bnhd",
+"setprio",
+"max_vgprs",
+"min_occupancy",
+"ablate",
+"v_in_lds",
+"prefetch"
+]
+},
+"dq_kernel": {
+"params": [
+"name",
+"head_dim",
+"q_block",
+"kv_block",
+"warps",
+"causal",
+"scale",
+"bnhd",
+"setprio",
+"max_vgprs",
+"min_occupancy",
+"ablate",
+"do_in_lds",
+"prefetch"
+]
+},
+"fp32": {},
+"hk": {},
+"math": {},
+"why_unsupported": {
+"params": [
+"q",
+"k",
+"v"
 ]
 }
 },
@@ -14625,6 +14865,15 @@
 "params": [
 "kern",
 "*tensors"
+]
+},
+"_owned_rows": {
+"params": [
+"blk",
+"nqb",
+"start",
+"n_q",
+"q_tile"
 ]
 },
 "_plan_tensors": {
@@ -15170,6 +15419,104 @@
 ]
 }
 },
+"hk.ops.fp8_cast": {
+"COLS": {},
+"ROWS": {},
+"WARPS": {},
+"_K": {},
+"_KS": {},
+"__all__": {},
+"_check": {
+"params": [
+"x",
+"rows",
+"cols",
+"op"
+]
+},
+"_outs": {
+"params": [
+"out",
+"shapes",
+"tdt",
+"op"
+]
+},
+"_scale_inv": {
+"params": [
+"scale",
+"scale_inv"
+]
+},
+"bf16": {},
+"cast_transpose": {
+"params": [
+"x",
+"scale",
+"amax",
+"dtype",
+"pad",
+"scale_inv",
+"out"
+]
+},
+"cast_transpose_kernel": {
+"params": [
+"name",
+"dtype",
+"warps",
+"cols"
+]
+},
+"cross_warp": {
+"params": [
+"vec",
+"op",
+"warps",
+"scratch",
+"name"
+]
+},
+"fold_rows": {
+"params": [
+"vec",
+"op",
+"warps",
+"scratch",
+"name"
+]
+},
+"fp32": {},
+"fp8e4m3": {},
+"fp8e5m2": {},
+"hk": {},
+"swiglu_bwd_cast_transpose": {
+"params": [
+"g",
+"y",
+"scale",
+"amax",
+"dtype",
+"pad",
+"pad_col",
+"scale_inv",
+"out",
+"**knobs"
+]
+},
+"swiglu_bwd_cast_transpose_kernel": {
+"params": [
+"name",
+"dtype",
+"warps",
+"cols",
+"bf16_round",
+"rowwise",
+"colwise",
+"col_lds"
+]
+}
+},
 "hk.ops.fused": {
 "COLS": {},
 "KERNELS": {},
@@ -15434,6 +15781,8 @@
 "FP8_DECODE": {},
 "FP8_DECODE_M": {},
 "FP8_DEFAULT": {},
+"FP8_POW2": {},
+"FP8_POW2_STRIDE": {},
 "FP8_SMALL_M": {},
 "KERNELS": {},
 "KNOBS": {},
@@ -15488,7 +15837,20 @@
 "**sched"
 ]
 },
+"_pow2_rows": {
+"params": [
+"a",
+"m",
+"k"
+]
+},
 "_scale_ab": {
+"params": [
+"acc",
+"ctx"
+]
+},
+"_scale_ab_acc": {
 "params": [
 "acc",
 "ctx"
@@ -15502,7 +15864,8 @@
 },
 "_scale_epilogue": {
 "params": [
-"with_bias"
+"with_bias",
+"acc"
 ]
 },
 "_scaled_decode_kernel": {
@@ -15516,7 +15879,10 @@
 "params": [
 "op",
 "with_bias",
-"block_m"
+"block_m",
+"op_b",
+"pow2",
+"acc"
 ]
 },
 "_sched_name": {
@@ -15552,7 +15918,8 @@
 "max_vgprs",
 "min_occupancy",
 "epilogue",
-"op_dtype"
+"op_dtype",
+"b_dtype"
 ]
 },
 "get_target": {
@@ -15578,7 +15945,8 @@
 "scale_a",
 "scale_b",
 "bias",
-"out"
+"out",
+"accumulate"
 ]
 },
 "schedule_for": {

@@ -4,6 +4,8 @@ Release notes for each version are also on its
 [GitHub release](https://github.com/vivienfanghuagood/hk-dsl/releases).
 The next version's notes collect here until it is released.
 
+## Unreleased
+
 ## 0.9.25
 
 hk-dsl 0.9.25: kernels for training on Radeon, and two serving fixes. Flash attention with its backward
