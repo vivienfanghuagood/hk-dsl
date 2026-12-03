@@ -11,7 +11,8 @@ REPO = Path(__file__).resolve().parents[3]
 TABLES = [REPO / "docs" / "integration.md", REPO / "docs" / "runtime.md"]
 #: HK_* strings in the code that are not environment variables: C++ macros the generated source
 #: defines, and vLLM's name for hk's attention backend.
-NOT_ENV = {"HK_BF16_ROUND", "HK_BF16_STORE_ROUND", "HK_RT_HALF_SPLIT", "HK_MODULE_NAME", "HK_ATTN"}
+NOT_ENV = {"HK_BF16_ROUND", "HK_BF16_STORE_ROUND", "HK_KERNEL_ATTRS", "HK_RT_HALF_SPLIT", "HK_MODULE_NAME",
+           "HK_ATTN"}
 
 
 def _read_by_code() -> set:
