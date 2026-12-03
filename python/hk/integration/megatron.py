@@ -18,7 +18,7 @@ two). All are off until asked for: the recipe sets them.
   - Megatron's SwiGLU backward and the fp8 cast of its output run as one kernel
     (hk.ops.fp8_cast.swiglu_bwd_cast_transpose). It writes the e5m2 gradient with padded row strides.
   - fc1's dgrad and wgrad GEMMs read that gradient with hk.ops.gemm.scaled_mm, wgrad accumulating into
-    Megatron's fp32 main_grad.
+    Megatron's main_grad (fp32, or bf16 under the precision-aware optimizer: summed in fp32, rounded once).
   - TE's own GEMM ignores strides, so a padded tensor never reaches it: those two GEMMs go to hk, every
     other GEMM to TE, and anything padded headed for TE raises.
   - Needs --disable-bias-linear and SwiGLU.

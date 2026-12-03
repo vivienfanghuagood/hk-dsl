@@ -5770,7 +5770,10 @@ hk.ops.decode_gemm's kernel instead of the tiled one (one fp8 format
 only). An fp32 `out` (M, N, contiguous) takes the product unrounded, and
 with `accumulate=True` it is added to: out += (A @ B.T) * scale_a *
 scale_b -- a weight gradient into its fp32 main_grad (Megatron's
-gradient-accumulation fusion); no bias either way. A with a row stride (rows FP8_POW2_STRIDE bytes or more apart, a
+gradient-accumulation fusion); no bias either way. A bf16 `out` with
+`accumulate=True` is added to the same way, the sum in fp32 rounded to
+bf16 once -- a bf16 main_grad (the precision-aware optimizer), as
+hipBLASLt's beta = 1. A with a row stride (rows FP8_POW2_STRIDE bytes or more apart, a
 power of two) runs FP8_POW2's schedule; a caller that can pad such rows by
 64 bytes gets the faster default one (a dense K-16384 operand: 1.47 vs
 1.27 ms at M4096 N2048).
