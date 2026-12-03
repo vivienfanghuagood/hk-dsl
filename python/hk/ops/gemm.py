@@ -463,7 +463,7 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
             if epilogue is not None and op_dtype is i8:
                 tile = tile.to(fp32)
             if epilogue is None:
-                c[hk.elem_coord(0, 0, r, cc)].store(tile, bounded=True)
+                c[hk.elem_coord(0, 0, r, cc)].store(tile, bounded=1 if "store" in ablate else True)
             else:
                 epilogue.store(c, ops, tile, r, cc, inited=inited)
 
