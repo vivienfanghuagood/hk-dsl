@@ -132,6 +132,48 @@ def test_bf16_main_grad_accumulate(pow2):
         scaled_mm(a, b, sa, sb, out=c.clone().float().half(), accumulate=True)
 
 
+@pytest.mark.parametrize("acc", [None, "f32", "bf16"])
+def test_per_tensor_scales_take_the_cached_path_bit_for_bit(acc):
+    """One-element scale tensors on the device skip the per-call expand / copy / pad: one kernel
+    writes them into cached buffers, on the default stream only. The product is the generic path's
+    (Python float scales), bit for bit, and a scale changed in place between calls is read fresh
+    (delayed scaling)."""
+    m, n, k = 1000, 512, 512
+    a, b = _operands(m, n, k, "e5m2", seed=9, dt_b="e4m3")
+    sa, sb = torch.tensor(0.75, device="cuda"), torch.tensor(1.25, device="cuda")
+    odt = torch.float32 if acc == "f32" else torch.bfloat16
+    c0 = torch.randn(m, n, device="cuda").to(odt)
+    for _ in range(2):
+        got, want = c0.clone(), c0.clone()
+        scaled_mm(a, b, sa, sb, out=got, accumulate=bool(acc))
+        scaled_mm(a, b, sa.item(), sb.item(), out=want, accumulate=bool(acc))
+        assert torch.equal(got, want)
+        sa.mul_(2.0)                       # in place, as an amax update would
+    # off the default stream the cache is not used: RDNA launches on the null stream, which is not
+    # ordered against a side stream's writes to a shared buffer; such a caller keeps per-call buffers
+    import hk.ops.gemm as hg
+
+    before = dict(hg._SCALE_BUFS)
+    hg._SCALE_BUFS.clear()
+    side = torch.cuda.Stream()
+    with torch.cuda.stream(side):
+        assert not hg._cached_scales_ok(sa, sb, a.device)
+    assert hg._cached_scales_ok(sa, sb, a.device)
+    hg._SCALE_BUFS.update(before)
+
+
+def test_eight_kb_power_of_two_rows_take_the_stagger_schedule():
+    """A's rows 8 KB apart (fc2's forward at hidden 8192): FP8_DEFAULT with a K stagger, the same
+    product in another K order."""
+    import hk.ops.gemm as hg
+
+    m, n, k = 512, 256, 8192
+    a, b = _operands(m, n, k, "e4m3", seed=11)
+    assert hg._stagger_rows(a, m)
+    one = torch.ones((), device="cuda")
+    _check(scaled_mm(a, b, one, one), a.float() @ b.float().T)
+
+
 def test_refusals():
     a, b = _operands(128, 256, 512, "e4m3")
     one = torch.ones((), device="cuda")

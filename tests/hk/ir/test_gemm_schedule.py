@@ -52,3 +52,30 @@ def test_a_streamed_a_holds_one_accumulator_a_fragment_row():
 def test_stream_a_needs_two_fragments():
     with pytest.raises(ValueError, match="at least two"):
         gemm.gemm_kernel("g", block_m=64, warps=4, warp_rows=4, stream_a=True)
+
+
+def test_a_vgpr_budget_reaches_the_compiler_and_the_gate():
+    """vgpr_budget puts amdgpu_num_vgpr on the kernel (through HK_KERNEL_ATTRS, which the emitter
+    leaves empty otherwise) and lowers the resource gate to match, so a build that would spill to
+    fit is refused rather than shipped."""
+    with_budget = gemm.gemm_kernel("budget_probe", vgpr_budget=240)
+    src = with_budget.source()
+    assert "#define HK_KERNEL_ATTRS __attribute__((amdgpu_num_vgpr(240)))" in src
+    assert "__launch_bounds__(256, 1) HK_KERNEL_ATTRS" in src
+    assert with_budget.max_vgprs == 240
+    plain = gemm.gemm_kernel("budget_probe_off").source()
+    assert "amdgpu_num_vgpr" not in plain and "#ifndef HK_KERNEL_ATTRS" in plain
+
+
+def test_the_stagger_schedule_takes_8_to_16_kb_power_of_two_rows():
+    class A:
+        def __init__(self, s):
+            self.s = s
+
+        def stride(self, d):
+            return self.s
+
+    m = gemm.FP8_SMALL_M + 1
+    assert [s for s in (2048, 6144, 8192, 8256, 12288, 16384, 32768)
+            if gemm._stagger_rows(A(s), m)] == [8192]
+    assert not gemm._stagger_rows(A(8192), gemm.FP8_SMALL_M)
