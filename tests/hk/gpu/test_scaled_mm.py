@@ -108,6 +108,30 @@ def test_fp32_out(accumulate):
     assert ((got - want).abs().max() / want.abs().max()).item() < 1e-4
 
 
+@pytest.mark.parametrize("pow2", [False, True], ids=["padded", "pow2"])
+def test_bf16_main_grad_accumulate(pow2):
+    """A weight gradient into a bf16 main_grad (the precision-aware optimizer): the sum taken in
+    fp32 and rounded once, so it equals the fp32 path's result rounded to bf16 except on an exact
+    tie (ties away from zero here, to even in torch's cast)."""
+    n, k, m = 512, 256, 1024 if not pow2 else 16384
+    g = torch.Generator(device="cuda").manual_seed(7)
+    a = (torch.randn(n, m + (0 if pow2 else 64), device="cuda", generator=g) * 0.5).to(FP8["e5m2"])[:, :m]
+    b = (torch.randn(k, m, device="cuda", generator=g) * 0.5).to(FP8["e4m3"])
+    c = (torch.randn(n, k, device="cuda", generator=g) * 4).bfloat16()
+    sa, sb = torch.tensor(0.5, device="cuda"), torch.tensor(2.0, device="cuda")
+    f32 = scaled_mm(a, b, sa, sb, out=c.float(), accumulate=True)
+    got = scaled_mm(a, b, sa, sb, out=c.clone(), accumulate=True)
+    assert got.dtype == torch.bfloat16
+    # every element that differs from torch's cast of the fp32 sum is an exact tie in that sum
+    tie = (f32.view(torch.int32) & 0xFFFF) == 0x8000
+    assert not ((got != f32.bfloat16()) & ~tie).any()
+    want = (a.float() @ b.float().T) + c.float()
+    assert ((got.float() - want).abs().max() / want.abs().max()).item() < 1e-2
+    assert torch.equal(got, scaled_mm(a, b, sa, sb, out=c.clone(), accumulate=True))
+    with pytest.raises(ValueError):          # a bf16 out is only taken to accumulate into
+        scaled_mm(a, b, sa, sb, out=c.clone().float().half(), accumulate=True)
+
+
 def test_refusals():
     a, b = _operands(128, 256, 512, "e4m3")
     one = torch.ones((), device="cuda")

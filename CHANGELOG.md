@@ -6,6 +6,9 @@ The next version's notes collect here until it is released.
 
 ## Unreleased
 
+- `hk.ops.gemm.scaled_mm(..., out=main_grad, accumulate=True)` takes a bf16 `out` as well as an fp32 one: the product is
+  added in fp32 and rounded to bf16 once, as hipBLASLt's beta = 1 does. Megatron's precision-aware optimizer keeps
+  main_grad in bf16, so `megatron_fc1_bwd`'s fc1 weight gradient no longer needs an fp32 buffer.
 ## 0.9.25
 
 hk-dsl 0.9.25: kernels for training on Radeon, and two serving fixes. Flash attention with its backward

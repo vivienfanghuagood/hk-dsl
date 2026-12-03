@@ -832,6 +832,11 @@ def _scale_epilogue(with_bias: bool, acc=False):
     if acc == "fp32":
         # C = (A @ B.T) * scales into fp32: a weight gradient's first micro-batch
         return bind(_scale_ab, ops, 2, 3, fp32)
+    if acc == "bf16":
+        # C += (A @ B.T) * scales into bf16, the sum in fp32 rounded once: a weight gradient into
+        # a bf16 main_grad (Megatron's precision-aware optimizer), as hipBLASLt's beta = 1
+        ops["c_in"] = torch.empty(2, 3, dtype=torch.bfloat16, device="meta")
+        return bind(_scale_ab_acc, ops, 2, 3, bf16)
     if acc:
         # C += (A @ B.T) * scales into fp32: a weight gradient accumulated into its main_grad
         ops["c_in"] = torch.empty(2, 3, dtype=torch.float32, device="meta")
@@ -847,7 +852,7 @@ def _scaled_kernel(op: str, with_bias: bool, block_m: int, op_b: Optional[str] =
     ep = _scale_epilogue(with_bias, acc)
     pair = op if op_b in (None, op) else f"{op}_{op_b}"
     sched = FP8_POW2 if pow2 else dict(FP8_DEFAULT, block_m=block_m)
-    kind = {"fp32": "f32", True: "acc"}.get(acc) or ("bias" if with_bias else "nobias")
+    kind = {"fp32": "f32", True: "acc", "bf16": "accbf16"}.get(acc) or ("bias" if with_bias else "nobias")
     return gemm_kernel(f"scaled_mm_{pair}_{kind}_"
                        + ("pow2" if pow2 else f"m{block_m}"),
                        op_dtype=DTYPES[op], b_dtype=DTYPES[op_b or op], epilogue=ep,
@@ -897,7 +902,10 @@ def scaled_mm(a, b, scale_a, scale_b, *, bias=None, out=None, accumulate: bool =
     only). An fp32 `out` (M, N, contiguous) takes the product unrounded, and
     with `accumulate=True` it is added to: out += (A @ B.T) * scale_a *
     scale_b -- a weight gradient into its fp32 main_grad (Megatron's
-    gradient-accumulation fusion); no bias either way. A with a row stride (rows FP8_POW2_STRIDE bytes or more apart, a
+    gradient-accumulation fusion); no bias either way. A bf16 `out` with
+    `accumulate=True` is added to the same way, the sum in fp32 rounded to
+    bf16 once -- a bf16 main_grad (the precision-aware optimizer), as
+    hipBLASLt's beta = 1. A with a row stride (rows FP8_POW2_STRIDE bytes or more apart, a
     power of two) runs FP8_POW2's schedule; a caller that can pad such rows by
     64 bytes gets the faster default one (a dense K-16384 operand: 1.47 vs
     1.27 ms at M4096 N2048).
@@ -939,12 +947,14 @@ def scaled_mm(a, b, scale_a, scale_b, *, bias=None, out=None, accumulate: bool =
 
     if accumulate or (out is not None and out.dtype == torch.float32):
         if bias is not None:
-            raise ValueError("scaled_mm: an fp32 out takes no bias")
-        if out is None or out.shape != (m, n) or out.dtype != torch.float32 or not out.is_contiguous():
-            raise ValueError("scaled_mm(accumulate=True): out is the fp32 (M, N) tensor added to, "
-                             "contiguous")
+            raise ValueError("scaled_mm: an accumulating or fp32 out takes no bias")
+        dts = (torch.float32, torch.bfloat16) if accumulate else (torch.float32,)
+        if out is None or out.shape != (m, n) or out.dtype not in dts or not out.is_contiguous():
+            raise ValueError("scaled_mm(accumulate=True): out is the fp32 or bf16 (M, N) tensor "
+                             "added to, contiguous")
+        mode = ("bf16" if out.dtype == torch.bfloat16 else True) if accumulate else "fp32"
         kern, ep = _scaled_kernel(op, False, 0 if _pow2_rows(a, m, k) else _fp8_block_m(m), op_b,
-                                  pow2=_pow2_rows(a, m, k), acc=True if accumulate else "fp32")
+                                  pow2=_pow2_rows(a, m, k), acc=mode)
         tensors = {"scale_a": vec(scale_a, m, "scale_a").reshape(m, 1),
                    "scale_b": vec(scale_b, n, "scale_b").contiguous(), "c_in": out}
         prep = dict(_preparer(ep, m))
