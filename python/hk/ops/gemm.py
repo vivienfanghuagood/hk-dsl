@@ -83,7 +83,7 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
                 write_pos: int = 2, lds_buffers: int = 1, stagger: int = 0,
                 stream_a: bool = False, setprio: bool = False, sched: int = 0,
                 max_vgprs: int = 256, min_occupancy: int = 1, epilogue=None,
-                op_dtype=bf16, b_dtype=None):
+                op_dtype=bf16, b_dtype=None, vgpr_budget: Optional[int] = None):
     """The default tiling is `big_config` from the C++: 128x128x64, 8 warps.
 
     `op_dtype=hk.i8`: A and B are int8 and the WMMA is v_wmma_i32_16x16x16_iu8
@@ -480,9 +480,15 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
     # random inputs none of its 16.8M elements was a tie, while rounding to
     # even cost the call 0.7% (tools/hk-bench/bf16_store_round.py,
     # docs/history/38-rdna-losses.md). CDNA ignores it.
+    defines = {"HK_BF16_STORE_ROUND": 1}
+    if vgpr_budget is not None:
+        # the compiler allocates within the budget (amdgpu_num_vgpr) rather than past it by one and
+        # losing a wave a SIMD; the gate below still refuses a build that spills to fit
+        defines["HK_KERNEL_ATTRS"] = f"__attribute__((amdgpu_num_vgpr({vgpr_budget})))"
+        max_vgprs = min(max_vgprs, vgpr_budget)
     return hk.kernel(body, warps=warps, grid=_grid, name=name,
                      max_vgprs=max_vgprs, min_occupancy=min_occupancy,
-                     defines={"HK_BF16_STORE_ROUND": 1})
+                     defines=defines)
 
 
 #: The tiling the C++ calls `big_config`, in one LDS buffer (see
@@ -777,6 +783,13 @@ FP8_SMALL_M = 128
 FP8_POW2 = dict(DEFAULT, k_step=128, lds_buffers=2, wgm=4, stagger=4)
 FP8_POW2_STRIDE = 16384
 
+#: A's rows a power of two from FP8_STAGGER_STRIDE up to FP8_POW2_STRIDE bytes apart: FP8_DEFAULT with
+#: each workgroup starting STAGGER K-tiles further on, and no VGPR budget. At the R9700's power cap
+#: (sustained, ~300 W) fc2's forward, 4096x2048x8192 with 8 KB rows, ran 196 TF this way against 182
+#: for FP8_DEFAULT and 191 with the budget as well (tools/rdna4-probes/fp8_cap.py).
+FP8_STAGGER_STRIDE = 8192
+FP8_STAGGER = 4
+
 
 def _scale_ab(acc, ctx):
     return acc * ctx.scale_a * ctx.scale_b
@@ -846,17 +859,75 @@ def _scale_epilogue(with_bias: bool, acc=False):
     return bind(_scale_ab_bias if with_bias else _scale_ab, ops, 2, 3, bf16)
 
 
+#: The VGPR budget the fp8 GEMMs with a scale epilogue are built to. Left to itself the compiler
+#: took the epilogue to 241 -- allocated 264, five waves a SIMD where the plain kernel's 240 keeps
+#: six -- and at the R9700's power cap (sustained, ~300 W) scaled_mm ran 7.5-10% below its own
+#: kernel without the epilogue (fc1 fwd 4096x16384x2048 191 vs 207 TF, proj 4096x2048x2048 190 vs
+#: 211; tools/rdna4-probes/fp8_cap.py). Built at 240 it keeps six, spilling nothing (the gate
+#: refuses a build that would).
+FP8_VGPR_BUDGET = 240
+
+
 @functools.lru_cache(maxsize=None)
 def _scaled_kernel(op: str, with_bias: bool, block_m: int, op_b: Optional[str] = None,
-                   pow2: bool = False, acc=False):
+                   pow2: bool = False, acc=False, stagger: bool = False):
     ep = _scale_epilogue(with_bias, acc)
     pair = op if op_b in (None, op) else f"{op}_{op_b}"
-    sched = FP8_POW2 if pow2 else dict(FP8_DEFAULT, block_m=block_m)
+    if pow2:
+        sched, budget, tag = FP8_POW2, FP8_VGPR_BUDGET, "pow2"
+    elif stagger:
+        sched, budget, tag = dict(FP8_DEFAULT, block_m=block_m, stagger=FP8_STAGGER), None, f"m{block_m}s"
+    else:
+        sched, budget, tag = dict(FP8_DEFAULT, block_m=block_m), FP8_VGPR_BUDGET, f"m{block_m}"
     kind = {"fp32": "f32", True: "acc", "bf16": "accbf16"}.get(acc) or ("bias" if with_bias else "nobias")
-    return gemm_kernel(f"scaled_mm_{pair}_{kind}_"
-                       + ("pow2" if pow2 else f"m{block_m}"),
+    return gemm_kernel(f"scaled_mm_{pair}_{kind}_{tag}",
                        op_dtype=DTYPES[op], b_dtype=DTYPES[op_b or op], epilogue=ep,
-                       **sched), ep
+                       vgpr_budget=budget, **sched), ep
+
+
+#: (device, stream, padded M, N) -> the per-tensor scales' (M, 1) column and (N,) row, reused.
+_SCALE_BUFS: Dict[Tuple, Any] = {}
+
+
+def _per_tensor_scales(scale_a, scale_b, m: int, n: int):
+    """Per-tensor scales as the scale epilogue's operands without a call's worth of allocations
+    and copies: one kernel on the current stream writes scale_a into a cached column (already
+    padded to the vector load's rows) and scale_b into a row, so the epilogue computes
+    acc * scale_a * scale_b exactly as before, bit for bit. The values are never cached: delayed
+    scaling updates a scale in place, without a version bump."""
+    import torch  # noqa: PLC0415
+
+    from ..templates.gemm import COL_PAD  # noqa: PLC0415
+
+    dev = scale_a.device
+    mp = m + (-m % COL_PAD)
+    key = (dev, torch.cuda.current_stream(dev).cuda_stream, mp, n)
+    bufs = _SCALE_BUFS.get(key)
+    if bufs is None:
+        if len(_SCALE_BUFS) >= 256:
+            _SCALE_BUFS.clear()
+        # one buffer, the column first (mp is a whole COL_PAD, so the row starts aligned), and a
+        # mask that picks scale_a for the column's elements: both written by one kernel a call
+        buf = torch.empty(mp + n, device=dev, dtype=torch.float32)
+        mask = torch.arange(mp + n, device=dev) < mp
+        bufs = _SCALE_BUFS[key] = (buf, mask, buf[:mp].view(mp, 1), buf[mp:])
+    buf, mask, col, row = bufs
+    torch.where(mask, scale_a.reshape(()), scale_b.reshape(()), out=buf)
+    return col, row
+
+
+def _scalar_on(t, device) -> bool:
+    import torch  # noqa: PLC0415
+
+    return (isinstance(t, torch.Tensor) and t.numel() == 1 and t.dtype == torch.float32
+            and t.device == device)
+
+
+def _stagger_rows(a, m: int) -> bool:
+    """A's rows a power of two from FP8_STAGGER_STRIDE to below FP8_POW2_STRIDE bytes apart, at the
+    256-row tile (fp8: one byte an element)."""
+    s = a.stride(0)
+    return FP8_STAGGER_STRIDE <= s < FP8_POW2_STRIDE and not s & (s - 1) and m > FP8_SMALL_M
 
 
 def _pow2_rows(a, m: int, k: int) -> bool:
@@ -953,34 +1024,48 @@ def scaled_mm(a, b, scale_a, scale_b, *, bias=None, out=None, accumulate: bool =
             raise ValueError("scaled_mm(accumulate=True): out is the fp32 or bf16 (M, N) tensor "
                              "added to, contiguous")
         mode = ("bf16" if out.dtype == torch.bfloat16 else True) if accumulate else "fp32"
-        kern, ep = _scaled_kernel(op, False, 0 if _pow2_rows(a, m, k) else _fp8_block_m(m), op_b,
-                                  pow2=_pow2_rows(a, m, k), acc=mode)
-        tensors = {"scale_a": vec(scale_a, m, "scale_a").reshape(m, 1),
-                   "scale_b": vec(scale_b, n, "scale_b").contiguous(), "c_in": out}
+        pow2 = _pow2_rows(a, m, k)
+        kern, ep = _scaled_kernel(op, False, 0 if pow2 else _fp8_block_m(m), op_b, pow2=pow2,
+                                  acc=mode, stagger=not pow2 and _stagger_rows(a, m))
+        tensors = {"c_in": out}
+        ready = {}
+        if _scalar_on(scale_a, a.device) and _scalar_on(scale_b, a.device):
+            ready["scale_a"], ready["scale_b"] = _per_tensor_scales(scale_a, scale_b, m, n)
+        else:
+            tensors.update(scale_a=vec(scale_a, m, "scale_a").reshape(m, 1),
+                           scale_b=vec(scale_b, n, "scale_b").contiguous())
         prep = dict(_preparer(ep, m))
-        kern(a, b, out, *[prep[name](tensors[name]) for name in ep.tensors])
+        kern(a, b, out, *[ready[name] if name in ready else prep[name](tensors[name])
+                          for name in ep.tensors])
         return out
     if _pow2_rows(a, m, k):
         kern, ep = _scaled_kernel(op, bias is not None, 0, op_b, pow2=True)
     elif op_b != op:
-        kern, ep = _scaled_kernel(op, bias is not None, _fp8_block_m(m), op_b)
+        kern, ep = _scaled_kernel(op, bias is not None, _fp8_block_m(m), op_b,
+                                  stagger=_stagger_rows(a, m))
     elif _fp8_decodes(m, n, k):
         from .decode_gemm import tokens_for  # noqa: PLC0415
 
         kern, ep = _scaled_decode_kernel(op, bias is not None, tokens_for(m))
     else:
-        kern, ep = _scaled_kernel(op, bias is not None, _fp8_block_m(m))
+        kern, ep = _scaled_kernel(op, bias is not None, _fp8_block_m(m),
+                                  stagger=_stagger_rows(a, m))
     if out is None:
         out = torch.empty(m, n, device=a.device, dtype=torch.bfloat16)
     elif out.shape != (m, n) or out.dtype != torch.bfloat16:
         raise ValueError(f"scaled_mm: out is {tuple(out.shape)}/{out.dtype}, "
                          f"expected ({m}, {n})/bfloat16")
-    tensors = {"scale_a": vec(scale_a, m, "scale_a").reshape(m, 1),
-               "scale_b": vec(scale_b, n, "scale_b").contiguous()}
+    tensors, ready = {}, {}
+    if _scalar_on(scale_a, a.device) and _scalar_on(scale_b, a.device):
+        ready["scale_a"], ready["scale_b"] = _per_tensor_scales(scale_a, scale_b, m, n)
+    else:
+        tensors.update(scale_a=vec(scale_a, m, "scale_a").reshape(m, 1),
+                       scale_b=vec(scale_b, n, "scale_b").contiguous())
     if bias is not None:
         tensors["bias"] = bias.reshape(n).to(torch.bfloat16)
     prep = dict(_preparer(ep, m))
-    kern(a, b, out, *[prep[name](tensors[name]) for name in ep.tensors])
+    kern(a, b, out, *[ready[name] if name in ready else prep[name](tensors[name])
+                      for name in ep.tensors])
     return out
 
 

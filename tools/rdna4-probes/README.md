@@ -23,6 +23,7 @@ descriptor, `mma_gate.hip` and friends the library on top).
 | `sdpa_overhead.py [ROOT]` | hk.ops.sdpa's drop-in at ViT shapes: kernel time (profiler) against wall time a call, beside `hk.attention` and torch's SDPA -- the drop-in's Python is what loses there, not the kernel. |
 | `small_m_cold.py [MxNxK ...]` | hk.ops.gemm.matmul (NT) against hipBLASLt in NT, NN and TT, W read back to back ("hot", in the Infinity Cache) and rotated past it ("cold", from GDDR6), Qwen3's four (N, K) at 32-512 rows by default. |
 | `smallm_cross.py A.json B.json` | Two hk.tune record files' champions (one per compiler) timed against each other and the default with hk.tune's bench, in this process's toolchain: where `routes_gemm_gfx1201.json` came from. |
+| `fp8_cap.py [--shapes ...] [--smi IDX]` | FP8 GEMMs at the power cap: `scaled_mm`, the same tile without its scale epilogue, and hipBLASLt, each run back to back in sustained blocks, round-robin, with the card's clock and power sampled. Where `FP8_VGPR_BUDGET` and `FP8_STAGGER_STRIDE` come from; short interleaved runs, which keep power headroom, order these GEMMs differently. |
 | `vgpr_sweep.sh ARCH LO HI` | A kernel clobbering v0..v(N-1) for each N, and LLVM's VGPRs / Occupancy remark: the allocation granule (24 on gfx1201: 216 -> 7 waves, 217 -> 6, 241 -> 5). Compile only. |
 
 ```bash

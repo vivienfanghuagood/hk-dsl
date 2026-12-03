@@ -690,6 +690,11 @@ private:
     for (auto &inc : includes)
       w("#include " + inc);
     w();
+    // A kernel's own function attributes (hk.kernel(defines={"HK_KERNEL_ATTRS": ...}), e.g. a VGPR
+    // budget for the compiler to allocate within); empty otherwise.
+    w("#ifndef HK_KERNEL_ATTRS");
+    w("#define HK_KERNEL_ATTRS");
+    w("#endif");
     w("using namespace kittens;");
     w();
   }
@@ -842,12 +847,12 @@ private:
       w("};");
       w();
       w("namespace hk_flat {");
-      w("__global__ __launch_bounds__(" + std::to_string(threads()) + ", 1)");
+      w("__global__ __launch_bounds__(" + std::to_string(threads()) + ", 1) HK_KERNEL_ATTRS");
       w("void " + kernelName().str() + "_kernel(" + join(params) + ") {");
       indent = 1;
       w("const globals g{" + join(gls) + "};");
     } else {
-      w("__global__ __launch_bounds__(" + std::to_string(threads()) + ", 1)");
+      w("__global__ __launch_bounds__(" + std::to_string(threads()) + ", 1) HK_KERNEL_ATTRS");
       w("void " + kernelName().str() + "_kernel(const globals g) {");
       indent = 1;
     }

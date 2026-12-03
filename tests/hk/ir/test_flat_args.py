@@ -39,7 +39,7 @@ def test_on_gfx950_a_noalias_kernel_takes_flat_arguments():
     src = scaffold.render(tr, "bare")
     name = "strip_addrmsw__Tbf16_warps2_gfx950_kernel"
     ptrs = ", ".join(f"bf16 *__restrict__ hk_{t}" for t in ("x", "r", "w", "o", "r_out"))
-    assert f"namespace hk_flat {{\n__global__ __launch_bounds__(128, 1)\nvoid {name}({ptrs}, " \
+    assert f"namespace hk_flat {{\n__global__ __launch_bounds__(128, 1) HK_KERNEL_ATTRS\nvoid {name}({ptrs}, " \
            "int hk_x_rs, int hk_r_rs, " in src
     assert "const globals g{decltype(globals::x)(hk_x, hk_x_b, hk_x_d, hk_x_r, hk_x_c, " \
            "hk_x_rs), " in src
