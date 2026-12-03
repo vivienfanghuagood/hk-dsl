@@ -885,23 +885,24 @@ def _scaled_kernel(op: str, with_bias: bool, block_m: int, op_b: Optional[str] =
                        vgpr_budget=budget, **sched), ep
 
 
-#: (device, stream, padded M, N) -> the per-tensor scales' (M, 1) column and (N,) row, reused.
+#: (device, padded M, N) -> the per-tensor scales' (M, 1) column and (N,) row, reused.
 _SCALE_BUFS: Dict[Tuple, Any] = {}
 
 
 def _per_tensor_scales(scale_a, scale_b, m: int, n: int):
     """Per-tensor scales as the scale epilogue's operands without a call's worth of allocations
-    and copies: one kernel on the current stream writes scale_a into a cached column (already
+    and copies: one kernel on the default stream writes scale_a into a cached column (already
     padded to the vector load's rows) and scale_b into a row, so the epilogue computes
     acc * scale_a * scale_b exactly as before, bit for bit. The values are never cached: delayed
-    scaling updates a scale in place, without a version bump."""
+    scaling updates a scale in place, without a version bump. Default stream only
+    (_cached_scales_ok)."""
     import torch  # noqa: PLC0415
 
     from ..templates.gemm import COL_PAD  # noqa: PLC0415
 
     dev = scale_a.device
     mp = m + (-m % COL_PAD)
-    key = (dev, torch.cuda.current_stream(dev).cuda_stream, mp, n)
+    key = (dev, mp, n)
     bufs = _SCALE_BUFS.get(key)
     if bufs is None:
         if len(_SCALE_BUFS) >= 256:
@@ -921,6 +922,19 @@ def _scalar_on(t, device) -> bool:
 
     return (isinstance(t, torch.Tensor) and t.numel() == 1 and t.dtype == torch.float32
             and t.device == device)
+
+
+def _cached_scales_ok(scale_a, scale_b, device) -> bool:
+    """The per-tensor cache only on torch's default stream. RDNA's launch is on the null stream
+    (hk.dsl.kernel._null_stream_guard): there the buffer writes and the kernel are ordered; on any
+    other stream a later call could overwrite the cached scales before an earlier kernel read them,
+    so such a caller keeps the per-call buffers it had before."""
+    import torch  # noqa: PLC0415
+
+    if not (_scalar_on(scale_a, device) and _scalar_on(scale_b, device)):
+        return False
+    raw = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+    return (raw(device.index) if raw else torch.cuda.current_stream(device).cuda_stream) == 0
 
 
 def _stagger_rows(a, m: int) -> bool:
@@ -1029,7 +1043,7 @@ def scaled_mm(a, b, scale_a, scale_b, *, bias=None, out=None, accumulate: bool =
                                   acc=mode, stagger=not pow2 and _stagger_rows(a, m))
         tensors = {"c_in": out}
         ready = {}
-        if _scalar_on(scale_a, a.device) and _scalar_on(scale_b, a.device):
+        if _cached_scales_ok(scale_a, scale_b, a.device):
             ready["scale_a"], ready["scale_b"] = _per_tensor_scales(scale_a, scale_b, m, n)
         else:
             tensors.update(scale_a=vec(scale_a, m, "scale_a").reshape(m, 1),
@@ -1056,7 +1070,7 @@ def scaled_mm(a, b, scale_a, scale_b, *, bias=None, out=None, accumulate: bool =
         raise ValueError(f"scaled_mm: out is {tuple(out.shape)}/{out.dtype}, "
                          f"expected ({m}, {n})/bfloat16")
     tensors, ready = {}, {}
-    if _scalar_on(scale_a, a.device) and _scalar_on(scale_b, a.device):
+    if _cached_scales_ok(scale_a, scale_b, a.device):
         ready["scale_a"], ready["scale_b"] = _per_tensor_scales(scale_a, scale_b, m, n)
     else:
         tensors.update(scale_a=vec(scale_a, m, "scale_a").reshape(m, 1),

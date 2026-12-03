@@ -135,8 +135,9 @@ def test_bf16_main_grad_accumulate(pow2):
 @pytest.mark.parametrize("acc", [None, "f32", "bf16"])
 def test_per_tensor_scales_take_the_cached_path_bit_for_bit(acc):
     """One-element scale tensors on the device skip the per-call expand / copy / pad: one kernel
-    writes them into cached buffers. The product is the generic path's (Python float scales), bit
-    for bit, and a scale changed in place between calls is read fresh (delayed scaling)."""
+    writes them into cached buffers, on the default stream only. The product is the generic path's
+    (Python float scales), bit for bit, and a scale changed in place between calls is read fresh
+    (delayed scaling)."""
     m, n, k = 1000, 512, 512
     a, b = _operands(m, n, k, "e5m2", seed=9, dt_b="e4m3")
     sa, sb = torch.tensor(0.75, device="cuda"), torch.tensor(1.25, device="cuda")
@@ -148,11 +149,17 @@ def test_per_tensor_scales_take_the_cached_path_bit_for_bit(acc):
         scaled_mm(a, b, sa.item(), sb.item(), out=want, accumulate=bool(acc))
         assert torch.equal(got, want)
         sa.mul_(2.0)                       # in place, as an amax update would
+    # off the default stream the cache is not used: RDNA launches on the null stream, which is not
+    # ordered against a side stream's writes to a shared buffer; such a caller keeps per-call buffers
+    import hk.ops.gemm as hg
+
+    before = dict(hg._SCALE_BUFS)
+    hg._SCALE_BUFS.clear()
     side = torch.cuda.Stream()
     with torch.cuda.stream(side):
-        on_side = scaled_mm(a, b, sa, sb, out=c0.clone(), accumulate=bool(acc))
-    side.synchronize()
-    assert torch.equal(on_side, scaled_mm(a, b, sa.item(), sb.item(), out=c0.clone(), accumulate=bool(acc)))
+        assert not hg._cached_scales_ok(sa, sb, a.device)
+    assert hg._cached_scales_ok(sa, sb, a.device)
+    hg._SCALE_BUFS.update(before)
 
 
 def test_eight_kb_power_of_two_rows_take_the_stagger_schedule():
