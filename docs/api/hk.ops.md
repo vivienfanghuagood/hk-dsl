@@ -43,6 +43,7 @@ row-wise and elementwise ops are being unified by the `hk.templates` work.
 - [`hk.ops.attn_bwd.why_unsupported`](#hkopsattn_bwdwhy_unsupported)
 - [`hk.ops.fp8_cast.cast_transpose`](#hkopsfp8_castcast_transpose)
 - [`hk.ops.fp8_cast.swiglu_bwd_cast_transpose`](#hkopsfp8_castswiglu_bwd_cast_transpose)
+- [`hk.ops.fp8_cast.swiglu_fwd_cast_transpose`](#hkopsfp8_castswiglu_fwd_cast_transpose)
 - [`hk.ops.paged.split_kernel`](#hkopspagedsplit_kernel)
 - [`hk.ops.paged.fused_kernel`](#hkopspagedfused_kernel)
 - [`hk.ops.paged.merge_kernel`](#hkopspagedmerge_kernel)
@@ -463,10 +464,13 @@ Why `attention` cannot run these operands, or ''.
 ### `hk.ops.fp8_cast.cast_transpose`
 
 ```python
-hk.ops.fp8_cast.cast_transpose(x, scale, amax, *, dtype='e4m3', pad: int = 64, scale_inv=None, out=None)
+hk.ops.fp8_cast.cast_transpose(x, scale, amax, *, dtype='e4m3', pad: int = 64, pad_col: int = 0, scale_inv=None, out=None)
 ```
 
-(rowwise (M, N) with row stride N + pad, columnwise (N, M)) of bf16 x (M, N), fp8 of x * scale;
+*Changed after 0.9.25*: new parameter `pad_col`
+
+(rowwise (M, N) with row stride N + pad, columnwise (N, M) with row stride M + pad_col) of bf16 x
+(M, N), fp8 of x * scale;
 amax <- max(amax, max |x|) in place; scale_inv <- 1 / scale if given. M a multiple of 128,
 N of 64; `dtype` "e4m3" or "e5m2".
 
@@ -481,6 +485,20 @@ Megatron's swiglu_back(g, y) cast to fp8 in the same pass: g (M, F) and y (M, 2F
 max(amax, max |dy|); scale_inv <- 1 / scale if given. dy is computed in fp32 and rounded to
 bf16 before the cast, as Megatron writes it. `out=(rowwise, columnwise)`: the caller's buffers
 (fp8, or uint8 views of them; any row strides) instead of new ones. M a multiple of 128, F of 32.
+
+### `hk.ops.fp8_cast.swiglu_fwd_cast_transpose`
+
+```python
+hk.ops.fp8_cast.swiglu_fwd_cast_transpose(y, scale, amax, *, dtype='e4m3', pad: int = 64, pad_col: int = 64, scale_inv=None, out=None, **knobs)
+```
+
+*New after 0.9.25*
+
+Megatron's swiglu(y) cast to fp8 in the same pass, for fc2's input: y (M, 2F) bf16 ->
+(rowwise (M, F), row stride F + pad; columnwise (F, M), row stride M + pad_col); amax <-
+max(amax, max |x|); scale_inv <- 1 / scale if given. x = silu(y1) y2 is computed in fp32 and
+rounded to bf16 before the cast, as Megatron writes it. `out=(rowwise, columnwise)` as
+swiglu_bwd_cast_transpose's. M a multiple of 128, F of 32. The bf16 x is never written.
 
 ### `hk.ops.paged.split_kernel`
 

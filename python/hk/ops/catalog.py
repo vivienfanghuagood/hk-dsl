@@ -47,9 +47,10 @@ FAMILIES = [
          routes=["vllm_gemm", "sglang_linear", "sgld_linear"],
          tests=["test_gemm_shipped.py", "test_gemm_cdna.py", "test_vllm_gemm.py"]),
     dict(name="fp8_cast", what="fp8 casts for training: bf16 to fp8 rowwise and transposed with amax "
-                               "(Transformer Engine's delayed scaling), and Megatron's SwiGLU backward "
-                               "fused with it; padded row strides for the GEMMs that read them",
-         entries=["hk.ops.fp8_cast.cast_transpose", "hk.ops.fp8_cast.swiglu_bwd_cast_transpose"],
+                               "(Transformer Engine's delayed scaling), and Megatron's SwiGLU forward and "
+                               "backward fused with it; padded row strides for the GEMMs that read them",
+         entries=["hk.ops.fp8_cast.cast_transpose", "hk.ops.fp8_cast.swiglu_bwd_cast_transpose",
+                  "hk.ops.fp8_cast.swiglu_fwd_cast_transpose"],
          arches=("gfx1201",), dtypes="bf16 in, fp8 (e4m3, e5m2) out, fp32 amax",
          routes=["megatron_fc1_bwd"],
          tests=["test_fp8_cast.py"]),

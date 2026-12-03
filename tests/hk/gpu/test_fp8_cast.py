@@ -31,16 +31,17 @@ def _close(got, want, frac=1e-5):
     assert (diff > 0).float().mean().item() <= frac
 
 
+@pytest.mark.parametrize("pad_col", [0, 64])
 @pytest.mark.parametrize("dtype", ["e4m3", "e5m2"])
 @pytest.mark.parametrize("m,n", [(256, 128), (512, 2048)])
-def test_cast_transpose(dtype, m, n):
+def test_cast_transpose(dtype, m, n, pad_col):
     x = torch.randn(m, n, device="cuda", dtype=torch.bfloat16) * 3
     scale = torch.full((1,), 12.5, device="cuda")
     amax = torch.full((1,), 0.25, device="cuda")      # folded with a max, never overwritten
     sinv = torch.empty(1, device="cuda")
-    rw, cw = F.cast_transpose(x, scale, amax, dtype=dtype, scale_inv=sinv)
+    rw, cw = F.cast_transpose(x, scale, amax, dtype=dtype, scale_inv=sinv, pad_col=pad_col)
     want = (x.float() * 12.5).to(FP8[dtype])
-    assert rw.stride(0) == n + 64 and cw.shape == (n, m)
+    assert rw.stride(0) == n + 64 and cw.shape == (n, m) and cw.stride(0) == m + pad_col
     assert torch.equal(_codes(rw), _codes(want))
     assert torch.equal(_codes(cw), _codes(want.t()))
     assert amax.item() == max(0.25, x.float().abs().max().item())
@@ -86,3 +87,40 @@ def test_swiglu_bwd_into_callers_buffers():
     _close(row.view(torch.float8_e5m2), want)
     _close(col.view(torch.float8_e5m2), want.t())
     assert sinv.item() == pytest.approx(1 / 2000.0)
+
+
+def _swiglu(y):
+    y1, y2 = y.float().chunk(2, -1)
+    return (y1 * torch.sigmoid(y1) * y2).to(torch.bfloat16)
+
+
+@pytest.mark.parametrize("m,f", [(256, 96), (384, 160), (512, 1024)])
+def test_swiglu_fwd_cast_transpose(m, f):
+    """fc2's input: Megatron's swiglu, rounded to bf16, cast to e4m3 rowwise and columnwise, both padded."""
+    y = torch.randn(m, 2 * f, device="cuda", dtype=torch.bfloat16) * 2
+    scale = torch.full((1,), 37.0, device="cuda")
+    amax = torch.full((1,), 0.25, device="cuda")
+    sinv = torch.zeros((), device="cuda")
+    rw, cw = F.swiglu_fwd_cast_transpose(y, scale, amax, scale_inv=sinv)
+    x = _swiglu(y)
+    # |x| * 37 passes e4m3's 448 for |x| > 12: saturated, as Transformer Engine's cast does
+    want = (x.float() * 37.0).clamp(-448, 448).to(torch.float8_e4m3fn)
+    assert rw.shape == (m, f) and rw.stride(0) == f + 64 and cw.shape == (f, m) and cw.stride(0) == m + 64
+    _close(rw, want)
+    _close(cw, want.t())
+    assert amax.item() == pytest.approx(max(0.25, x.float().abs().max().item()), rel=1e-2)
+    assert sinv.item() == pytest.approx(1 / 37.0)
+
+
+def test_swiglu_fwd_into_callers_buffers():
+    m, f = 256, 256
+    y = torch.randn(m, 2 * f + 32, device="cuda", dtype=torch.bfloat16)[:, :2 * f] * 2  # padded input
+    scale = torch.full((1,), 8.0, device="cuda")
+    amax = torch.zeros(1, device="cuda")
+    row = torch.empty(m, f + 64, device="cuda", dtype=torch.uint8)[:, :f]
+    col = torch.empty(f, m + 64, device="cuda", dtype=torch.uint8)[:, :m]
+    rw, cw = F.swiglu_fwd_cast_transpose(y, scale, amax, out=(row, col))
+    assert rw.data_ptr() == row.data_ptr() and cw.data_ptr() == col.data_ptr()
+    want = (_swiglu(y).float() * 8.0).clamp(-448, 448).to(torch.float8_e4m3fn)
+    _close(row.view(torch.float8_e4m3fn), want)
+    _close(col.view(torch.float8_e4m3fn), want.t())
