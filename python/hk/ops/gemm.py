@@ -83,7 +83,7 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
                 write_pos: int = 2, lds_buffers: int = 1, stagger: int = 0,
                 stream_a: bool = False, setprio: bool = False, sched: int = 0,
                 max_vgprs: int = 256, min_occupancy: int = 1, epilogue=None,
-                op_dtype=bf16, b_dtype=None):
+                op_dtype=bf16, b_dtype=None, ablate=()):
     """The default tiling is `big_config` from the C++: 128x128x64, 8 warps.
 
     `op_dtype=hk.i8`: A and B are int8 and the WMMA is v_wmma_i32_16x16x16_iu8
@@ -309,6 +309,8 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
                             load_B(k + 1, s)
             interleave()
 
+        preload = False
+
         def dot_tile(buf, tail=None):
             """One K-tile of math out of LDS buffer `buf`, with `tail` woven in.
 
@@ -325,10 +327,14 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
             B_s = at(Bs, buf)
 
             def load_A(k):
+                if "ldsread" in ablate and not preload:
+                    return
                 A_s.subtile(reg_m, dot_slice, warp_row, k).load(
                     A_tile.ty, wait=False, into=A_tile)
 
             def load_B(k, s):
+                if "ldsread" in ablate and not preload:
+                    return
                 B_s.subtile(split_n, dot_slice, warp_col * n_split + s, k).load(
                     B_tile[s].ty, wait=False, into=B_tile[s])
 
@@ -346,9 +352,11 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
 
             for k in range(slices):
                 for s in range(n_split):
-                    hk.lds.wait_for(A_tile, B_tile[s])
+                    if "ldsread" not in ablate:
+                        hk.lds.wait_for(A_tile, B_tile[s])
                     prio(1)
-                    C_acc[s] += A_tile @ B_tile[s].T
+                    if "mma" not in ablate:
+                        C_acc[s] += A_tile @ B_tile[s].T
                     prio(0)
                     # B_tile[s] is dead the instant this chunk's WMMAs have
                     # issued, so the next slice's read of it goes in flight
@@ -386,6 +394,15 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
                 else:
                     epilogue.load_init(ops, C_acc[s], m_row, (col_tile + s) * split_n)
         hk.arch.barrier()
+        if "ldsread" in ablate:
+            if stream_a or lds_buffers != 1:
+                raise ValueError("ablate=ldsread: the one-buffer, non-streamed schedule only")
+            A_s0, B_s0 = at(As, 0), at(Bs, 0)
+            A_s0.subtile(reg_m, dot_slice, warp_row, 0).load(A_tile.ty, wait=False, into=A_tile)
+            for s in range(n_split):
+                B_s0.subtile(split_n, dot_slice, warp_col * n_split + s, 0).load(
+                    B_tile[s].ty, wait=False, into=B_tile[s])
+            hk.lds.wait_for(A_tile, *B_tile)
 
         if lds_buffers == 2:
             for t in range(n_tiles - 1):
@@ -423,12 +440,16 @@ def gemm_kernel(name: str, *, block_m: int = 128, block_n: int = 128,
             # overwritten, with nothing to overlap the write with.
             for t in range(n_tiles - 1):
                 dot_tile(0)
-                hk.arch.barrier()
-                hk.arch.vm_wait(0)
-                g.commit(As, buf_a)
-                g.commit(Bs, buf_b)
-                stage(t + 2)
-                hk.arch.barrier(drain=True)
+                if "barrier" not in ablate:
+                    hk.arch.barrier()
+                if "fill" not in ablate:
+                    hk.arch.vm_wait(0)
+                    g.commit(As, buf_a)
+                    g.commit(Bs, buf_b)
+                    if "global" not in ablate:
+                        stage(t + 2)
+                if "barrier" not in ablate:
+                    hk.arch.barrier(drain=True)
 
         # Epilogue: the last tile is already resident and there is nothing left
         # to stage, so no tail -- and therefore no write for the waits to
