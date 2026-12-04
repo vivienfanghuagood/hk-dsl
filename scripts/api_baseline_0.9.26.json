@@ -14617,6 +14617,7 @@
 "fn": null
 }
 },
+"_CAUSAL_SCHEDULES": {},
 "_FWD": {},
 "_KERNELS": {},
 "_SCHEDULES": {},
@@ -14712,7 +14713,8 @@
 "min_occupancy",
 "ablate",
 "v_in_lds",
-"prefetch"
+"prefetch",
+"heads_fast"
 ]
 },
 "dq_kernel": {
@@ -14730,7 +14732,8 @@
 "min_occupancy",
 "ablate",
 "do_in_lds",
-"prefetch"
+"prefetch",
+"heads_fast"
 ]
 },
 "fp32": {},
@@ -15784,6 +15787,9 @@
 "FP8_POW2": {},
 "FP8_POW2_STRIDE": {},
 "FP8_SMALL_M": {},
+"FP8_STAGGER": {},
+"FP8_STAGGER_STRIDE": {},
+"FP8_VGPR_BUDGET": {},
 "KERNELS": {},
 "KNOBS": {},
 "K_STEP": {},
@@ -15793,6 +15799,7 @@
 "TUNER": {},
 "TUNE_KEYS": {},
 "Tuple": {},
+"_SCALE_BUFS": {},
 "_USER": {},
 "__all__": {},
 "_arch": {},
@@ -15805,6 +15812,13 @@
 "_bucket": {
 "params": [
 "m"
+]
+},
+"_cached_scales_ok": {
+"params": [
+"scale_a",
+"scale_b",
+"device"
 ]
 },
 "_derive": {
@@ -15837,11 +15851,25 @@
 "**sched"
 ]
 },
+"_per_tensor_scales": {
+"params": [
+"scale_a",
+"scale_b",
+"m",
+"n"
+]
+},
 "_pow2_rows": {
 "params": [
 "a",
 "m",
 "k"
+]
+},
+"_scalar_on": {
+"params": [
+"t",
+"device"
 ]
 },
 "_scale_ab": {
@@ -15882,12 +15910,19 @@
 "block_m",
 "op_b",
 "pow2",
-"acc"
+"acc",
+"stagger"
 ]
 },
 "_sched_name": {
 "params": [
 "s"
+]
+},
+"_stagger_rows": {
+"params": [
+"a",
+"m"
 ]
 },
 "bf16": {},
@@ -15919,7 +15954,8 @@
 "min_occupancy",
 "epilogue",
 "op_dtype",
-"b_dtype"
+"b_dtype",
+"vgpr_budget"
 ]
 },
 "get_target": {
