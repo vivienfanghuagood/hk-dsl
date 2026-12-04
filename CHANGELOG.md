@@ -4,12 +4,30 @@ Release notes for each version are also on its
 [GitHub release](https://github.com/vivienfanghuagood/hk-dsl/releases).
 The next version's notes collect here until it is released.
 
-## Unreleased
+## 0.9.26
 
-- `hk.ops.attn_bwd.attention` (gfx1201, causal, head_dim 128): the dQ, dK and dV kernels launch every head's longest tiles first; same results bit for bit. In Megatron FP8 training on an R9700 at its power cap: Qwen3-1.7B SFT -2.8% per step, 1.28B pretraining -1.7% (#434).
-- `hk.ops.gemm.scaled_mm(..., out=main_grad, accumulate=True)` takes a bf16 `out` as well as an fp32 one: the product is
-  added in fp32 and rounded to bf16 once, as hipBLASLt's beta = 1 does. Megatron's precision-aware optimizer keeps
-  main_grad in bf16, so `megatron_fc1_bwd`'s fc1 weight gradient no longer needs an fp32 buffer.
+hk-dsl 0.9.26: faster FP8 training steps on gfx1201 (R9700 / RX 9070). Serving routes are unchanged. No change to
+the dialect (`hk-dialect-8`).
+
+On PyPI: `pip install hk-dsl`, for CPython 3.10 to 3.13 on Linux x86_64 with glibc 2.35 or newer
+(Ubuntu 22.04 and later, and vLLM's ROCm images): one `manylinux_2_35` wheel per interpreter. The
+wheels below are the same files.
+
+    pip install hk_dsl-0.9.26-cp312-cp312-manylinux_2_35_x86_64.whl
+
+### Changes
+
+Training gains were measured inside a Megatron-LM training step on one R9700 at its power cap (~295 W),
+with hk and the baseline alternated in one process (ABBA / mirrored order), and the loss checked against the baseline.
+
+- `hk.ops.scaled_mm` can accumulate into a bf16 `out`, for Megatron's bf16 `main_grad` (precision-aware optimizer).
+  The weight-gradient GEMM of a 1.7B model then stays on hk: 2.3% faster per step than falling back to
+  Transformer Engine (1762 vs 1804 ms), arms bit-identical, validation loss within noise (#431).
+- `hk.ops.scaled_mm` at the power cap: occupancy back to 6, one-kernel scale preparation, staggered 8 KB rows.
+  5-10% faster per kernel than 0.9.25's entry point; neutral inside the 1.28B recipe's step (its GEMMs stay
+  on TE), so this helps direct `scaled_mm` callers. Per-tensor scales are cached only on torch's default stream (#433).
+- `hk.ops.attn_bwd.attention` (gfx1201, causal, head_dim 128) launches every head's longest tiles first:
+  1.7B SFT 2.8% and 1.28B pretraining 1.7% faster per step, results bit-identical (#434).
 
 ## 0.9.25
 
