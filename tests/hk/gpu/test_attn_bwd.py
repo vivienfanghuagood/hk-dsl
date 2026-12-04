@@ -160,7 +160,9 @@ def test_heads_fast_is_bit_identical(b, s, h, h_kv):
             ("dq", qb, dict(heads_fast=True, warps=8)),
             ("dk", kb, dict(heads_fast=True)), ("dv", kb, dict(heads_fast=True))):
         outs = []
-        for i, kw in enumerate((dict(heads_fast=False), alt)):
+        # the arch's own schedule underneath (gfx1100 at d128: LDS slots, no prefetch, 8 warps)
+        base = attn_bwd._SCHEDULES.get((current_arch(), d), {}).get(kind, {})
+        for i, kw in enumerate((dict(base, heads_fast=False), dict(base, **alt))):
             nm = f"test_hf_{kind}_{i}"
             kk = (attn_bwd.dq_kernel(nm, head_dim=d, causal=True, bnhd=True, **kw) if kind == "dq" else
                   attn_bwd.dkv_kernel(nm, mode=kind, head_dim=d, causal=True, bnhd=True, **kw))
