@@ -140,3 +140,33 @@ def test_rejects():
     assert "bf16" in attn_bwd.why_unsupported(q.half(), q.half(), q.half())
     with pytest.raises(ValueError):
         attn_bwd.attention(q.float(), q.float(), q.float())
+
+
+@pytest.mark.parametrize("b,s,h,h_kv", [(1, 300, 4, 2), (2, 517, 2, 2), (1, 1000, 4, 1)])
+def test_heads_fast_is_bit_identical(b, s, h, h_kv):
+    """`heads_fast` (and dQ at 8 warps) only reorders the launch: the same bits as the tile-fastest
+    kernels, ragged lengths and GQA included."""
+    d = 128
+    q, k, v, do = (_bshd(b, s, n, d, i) for i, n in enumerate((h, h_kv, h_kv, h)))
+    kn = attn_bwd._kernels(d, True, None, s)
+    qb, kb, vb, dob = (attn_bwd._bnhd(t) for t in (q, k, v, do))
+    o = torch.empty_like(q)
+    lse = torch.empty(b, h, 1, attn_bwd._pad(s), device="cuda", dtype=torch.float32)
+    kn["fwd"](qb, kb, vb, attn_bwd._bnhd(o), lse)
+    delta = torch.empty_like(lse)
+    kn["delta"](attn_bwd._bnhd(o), dob, delta)
+    args = (qb, kb, vb, dob, lse, delta)
+    for kind, like, alt in (
+            ("dq", qb, dict(heads_fast=True, warps=8)),
+            ("dk", kb, dict(heads_fast=True)), ("dv", kb, dict(heads_fast=True))):
+        outs = []
+        # the arch's own schedule underneath (gfx1100 at d128: LDS slots, no prefetch, 8 warps)
+        base = attn_bwd._SCHEDULES.get((current_arch(), d), {}).get(kind, {})
+        for i, kw in enumerate((dict(base, heads_fast=False), dict(base, **alt))):
+            nm = f"test_hf_{kind}_{i}"
+            kk = (attn_bwd.dq_kernel(nm, head_dim=d, causal=True, bnhd=True, **kw) if kind == "dq" else
+                  attn_bwd.dkv_kernel(nm, mode=kind, head_dim=d, causal=True, bnhd=True, **kw))
+            out = torch.full_like(like, float("nan"))
+            kk(*args, out)
+            outs.append(out)
+        assert torch.equal(outs[0], outs[1]), kind

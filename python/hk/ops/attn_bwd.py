@@ -42,7 +42,7 @@ def dq_kernel(name: str, *, head_dim: int = 128, q_block: int = 16, kv_block: in
               warps: int = 12, causal: bool = False, scale: Optional[float] = None,
               bnhd: bool = False, setprio: bool = True, max_vgprs: int = 256,
               min_occupancy: int = 1, ablate: frozenset = frozenset(),
-              do_in_lds: bool = False, prefetch: bool = True):
+              do_in_lds: bool = False, prefetch: bool = True, heads_fast: bool = False):
     """dQ for one (head_dim, causal, scale). Arguments: q, k, v, do (bf16, the forward's
     layout), lse and delta (fp32 (B, H, 1, N): base-2 LSE of the scaled scores, rowsum(dO . O)),
     dq (bf16, q's layout). `ablate`: as dkv_kernel's ("stage", "transpose" (K^T), "s_mma",
@@ -53,7 +53,10 @@ def dq_kernel(name: str, *, head_dim: int = 128, q_block: int = 16, kv_block: in
     operands are mirrored across the wave's halves), so Q and dO in registers alone are 128 VGPRs
     at head_dim 128 and the kernel spills; this frees 64 of them for 16 * head_dim * 2 bytes of
     LDS a warp. `prefetch=False` copies each K/V block straight into LDS when it is needed
-    instead of holding the next one in registers (the staging buffers' VGPRs, gfx1100)."""
+    instead of holding the next one in registers (the staging buffers' VGPRs, gfx1100).
+
+    `heads_fast`: a one-axis grid with the heads fastest, so every head's longest tile (causal: the
+    last Q tiles) launches before any head's short ones; same results (_CAUSAL_SCHEDULES)."""
     d = _derive(head_dim, q_block, kv_block, warps, 16, 2, 2)
     q_tile, d_frags, kv_frags = d["q_tile"], d["d_frags"], d["kv_frags"]
     d_chunks, v_bands, vt_frags = d["d_chunks"], d["v_bands"], d["vt_frags"]
@@ -89,7 +92,12 @@ def dq_kernel(name: str, *, head_dim: int = 128, q_block: int = 16, kv_block: in
             do_s = hk.lds.alloc(hk.ST(bf16, 16, head_dim), count=warps, name="do_s")
 
         b = hk.arch.block_idx.z
-        head, qb = hk.arch.block_idx.y, hk.arch.block_idx.x
+        if heads_fast:     # one grid axis, heads fastest: every head's longest tiles dispatch first
+            nh = q.cols // head_dim if bnhd else q.depth
+            lin = hk.arch.block_idx.x
+            head, qb = lin % nh, lin // nh
+        else:
+            head, qb = hk.arch.block_idx.y, hk.arch.block_idx.x
         n_q = q.rows
         n_kv = k.rows
         if causal:
@@ -245,6 +253,8 @@ def dq_kernel(name: str, *, head_dim: int = 128, q_block: int = 16, kv_block: in
 
     def _grid(p):
         heads = p.q.cols // head_dim if bnhd else p.q.depth
+        if heads_fast:
+            return (hk.cdiv(p.q.rows, q_tile) * heads, 1, p.q.batch)
         return (hk.cdiv(p.q.rows, q_tile), heads, p.q.batch)
 
     return hk.kernel(body, warps=warps, grid=_grid, name=name,
@@ -257,7 +267,7 @@ def dkv_kernel(name: str, *, mode: str, head_dim: int = 128, kv_rows: int = 16, 
                warps: int = 12, causal: bool = False, scale: Optional[float] = None,
                bnhd: bool = False, setprio: bool = True, max_vgprs: int = 256,
                min_occupancy: int = 1, ablate: frozenset = frozenset(),
-               v_in_lds: bool = False, prefetch: bool = True):
+               v_in_lds: bool = False, prefetch: bool = True, heads_fast: bool = False):
     """dK (mode="dk") or dV (mode="dv"): `dq_kernel` with the roles of Q and KV swapped. A warp
     owns 16 KV rows -- K (and for dK, V) in registers -- and the workgroup walks the Q blocks,
     staging Q and dO through LDS, prefetched one block ahead exactly as the forward and dQ stage
@@ -279,7 +289,8 @@ def dkv_kernel(name: str, *, mode: str, head_dim: int = 128, kv_rows: int = 16, 
 
     `v_in_lds` (dK only): this warp's V rows sit in an LDS slot of its own, read a fragment at a
     time as dP's B operand, instead of in registers -- dq_kernel's `do_in_lds`, for gfx1100's
-    mirrored operands. `prefetch=False`: dq_kernel's."""
+    mirrored operands. `prefetch=False`, `heads_fast`: dq_kernel's (causal: the first KV tiles are
+    the longest)."""
     if mode not in ("dk", "dv"):
         raise ValueError(f"mode is 'dk' or 'dv', not {mode!r}")
     if kv_rows != 16:
@@ -319,7 +330,12 @@ def dkv_kernel(name: str, *, mode: str, head_dim: int = 128, kv_rows: int = 16, 
             v_slot = hk.lds.alloc(hk.ST(bf16, 16, head_dim), count=warps, name="v_slot")
 
         b = hk.arch.block_idx.z
-        head_kv, kb = hk.arch.block_idx.y, hk.arch.block_idx.x
+        if heads_fast:     # one grid axis, heads fastest: every head's longest (first, causal) tiles dispatch first
+            nh = k.cols // head_dim if bnhd else k.depth
+            lin = hk.arch.block_idx.x
+            head_kv, kb = lin % nh, lin // nh
+        else:
+            head_kv, kb = hk.arch.block_idx.y, hk.arch.block_idx.x
         n_q = q.rows
         n_kv = k.rows
         if bnhd:
@@ -491,6 +507,8 @@ def dkv_kernel(name: str, *, mode: str, head_dim: int = 128, kv_rows: int = 16, 
 
     def _grid(p):
         heads = p.k.cols // head_dim if bnhd else p.k.depth
+        if heads_fast:
+            return (hk.cdiv(p.k.rows, kv_tile) * heads, 1, p.k.batch)
         return (hk.cdiv(p.k.rows, kv_tile), heads, p.k.batch)
 
     return hk.kernel(body, warps=warps, grid=_grid, name=name,
@@ -553,6 +571,18 @@ _SCHEDULES = {
                            dk=dict(warps=8, v_in_lds=True, prefetch=False)),
 }
 
+#: Causal-only changes on top of _SCHEDULES. Under a causal mask the first KV tiles (dK, dV) and
+#: the last Q tiles (dQ) walk the most blocks; launched tile-fastest, a short grid -- Qwen3-1.7B's
+#: 8 KV heads x 11 tiles = 88 workgroups on the R9700's 64 CUs -- starts the long tiles of its last
+#: heads after short ones, and the kernel ends one long tile after that. `heads_fast` launches
+#: every head's longest tile first. Same results bit for bit; at the training power cap (300 W)
+#: per call: 1.7B (B1, 16/8 GQA) dK 0.382 -> 0.322 ms, dV 0.339 -> 0.255, dQ 0.365 -> 0.304 (with
+#: 8 warps); 1.28B (B2 folded, 16/16) dK 0.680 -> 0.630, dV 0.461 -> 0.416, dQ 0.698 -> 0.623.
+_CAUSAL_SCHEDULES = {
+    ("gfx1201", 128): dict(dq=dict(heads_fast=True, warps=8), dk=dict(heads_fast=True),
+                           dv=dict(heads_fast=True)),
+}
+
 
 def _kernels(head_dim: int, causal: bool, scale: Optional[float], n: int):
     """The forward (with LSE) for a length-n call and the four backward kernels, built once.
@@ -571,7 +601,10 @@ def _kernels(head_dim: int, causal: bool, scale: Optional[float], n: int):
     if k is None:
         from ..target import current_arch  # noqa: PLC0415
 
-        sch = _SCHEDULES.get((current_arch(), head_dim), {})
+        sch = {kind: dict(v) for kind, v in _SCHEDULES.get((current_arch(), head_dim), {}).items()}
+        if causal:
+            for kind, v in _CAUSAL_SCHEDULES.get((current_arch(), head_dim), {}).items():
+                sch.setdefault(kind, {}).update(v)
         k = _KERNELS[key] = dict(
             delta=delta_kernel(f"attn_bwd_delta_bnhd_d{head_dim}", head_dim=head_dim,
                                warps=DELTA_WARPS, bnhd=True),
