@@ -749,6 +749,7 @@ def batch_stats(query_start_loc, seq_lens, num_reqs: int) -> dict:
     i = int(np.argmax(qp)) if qp.size else 0
     return dict(reqs=int(num_reqs), decodes=int(dec.sum()), empty=int((q == 0).sum()),
                 dec_work=int(s[dec].sum()),
+                max_dec_k=int(s[dec].max()) if dec.any() else 0,
                 pre_work=float((qp * (sp - qp) + qp * (qp + 1) / 2).sum()),
                 max_q=int(qp[i]) if qp.size else 0, pre_ctx=int(sp[i]) if qp.size else 0)
 
@@ -1051,7 +1052,9 @@ def _decode(a: dict) -> bool:
     kv, order = _flash_kv(k, a["v"])
     sc = a["softmax_scale"]
     scale = None if sc is None or sc == d ** -0.5 else float(sc)
-    splits, warps, v_both = pd.plan(reqs, hkv, d, page, wgps=pd.device_wgps(q.device))
+    st = _step_stats(a)
+    splits, warps, v_both = pd.plan(reqs, hkv, d, page, wgps=pd.device_wgps(q.device),
+                                    max_ctx=None if st is None else st["max_dec_k"])
     ops = _decode_ops(d, group, page, order, splits, scale, warps, v_both, fp16=_is_f16(q))
     scratch = (_decode_scratch(q.device, reqs * splits, hkv, group, d, dtype=q.dtype) if ops
                else None)

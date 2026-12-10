@@ -590,6 +590,19 @@ def plan_splits(n_reqs: int, n_kv_heads: int, max_blocks: Optional[int] = None) 
 
 #: The splits a small batch at head_dim 128 takes, as many as the GPU has WGPs, in this range
 SMALL_SPLITS = (16, 64)
+#: The longest context at which head_dim 256's small batch gets that same treatment.
+#: Measured on a W7900D (48 WGPs)
+#: with Qwen3.8-27B's attention block (head_dim 256, 4 kv heads, a GQA group of 6, pages of 16
+#: tokens), one request, one (split, kv head) workgroup a WGP and 2 warps against the
+#: `plan_splits` 16 x 4 plan, arms alternating in one process over 3 sets of 7 rounds
+#: (bench/decode/run.py --task attention, bench/decode/results/): 1.21x at 1k, 1.19x at 2k,
+#: 1.18x at 4k, 1.20x at 8k and 1.44x at 16k -- 4 kv heads x 16 splits is 64 workgroups on 48
+#: WGPs, and what is left unused is the walk's own latency, not the card's bandwidth. Past the
+#: bound it is level (1.02x at 32k, 1.00x at 64k and 1.00x at 128k): the partials the combine
+#: reads and each workgroup's prologue grow with the split count, so above it `plan_splits`
+#: stands. A batch of 2 at 4 kv heads (8 pairs) was not measured: it has 128 workgroups at
+#: 16 splits already.
+D256_SPLIT_CTX = 16384
 _WGPS: dict = {}
 
 
@@ -606,7 +619,7 @@ def device_wgps(device) -> int:
 
 
 def plan(n_reqs: int, n_kv_heads: int, head_dim: int, page: int = 16,
-         wgps: Optional[int] = None):
+         wgps: Optional[int] = None, max_ctx: Optional[int] = None):
     """(splits, warps, v_both) for a decode batch. At head_dim 128 and up to 4 (request, kv
     head) pairs: 2 warps a workgroup, both of a block's V bands in flight on pages of 16 tokens,
     and as many splits as the GPU has WGPs (`wgps`; MAX_SPLITS when not given), within
@@ -615,11 +628,23 @@ def plan(n_reqs: int, n_kv_heads: int, head_dim: int, page: int = 16,
     57.0-57.4 us at 4k / 8k / 16k / 32k tokens, against 17.5-19.3 / 25.4-29.3 / 36.8-40.5 /
     59.6-62.8 for 32 -- whose time depended on the process (where 64 workgroups landed); at two
     requests 2-4% faster. From the batch and the device alone, so a CUDA graph's replays keep it.
+
+    At head_dim 256 the same treatment is right, but only over a context up to D256_SPLIT_CTX:
+    given `max_ctx` (the step's longest decode context, host-side), a batch of at most 4
+    (request, kv head) pairs takes 2 warps and as many splits as the GPU has WGPs: 1.18-1.44x at
+    4k-16k on a W7900D, level past it (see D256_SPLIT_CTX). Without `max_ctx` it keeps
+    `plan_splits` and 4 warps, as before: the split count then stays a function of the batch and
+    the device, which is what a captured graph needs. Where a route knows the context is bounded
+    (vLLM's metadata builder hands it over from host arrays), it passes it.
+
     Otherwise `plan_splits`, 4 warps."""
     pairs = max(1, n_reqs * n_kv_heads)
     if head_dim <= 128 and pairs <= 4:
         lo, hi = SMALL_SPLITS
         return (MAX_SPLITS if wgps is None else min(max(wgps, lo), hi)), 2, page == 16
+    if head_dim == 256 and pairs <= 4 and max_ctx is not None and max_ctx <= D256_SPLIT_CTX:
+        lo, hi = SMALL_SPLITS
+        return (MAX_SPLITS if wgps is None else min(max(wgps, lo), hi)), 2, False
     return plan_splits(n_reqs, n_kv_heads), 4, False
 
 

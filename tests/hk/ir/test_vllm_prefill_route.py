@@ -274,8 +274,11 @@ def test_batch_stats_separate_decodes_from_the_prefill(order):
     reqs = {"decodes first": dec + pre, "decodes last": pre + dec,
             "interleaved": dec[:2] + pre + dec[2:]}[order]
     st = _stats_of(reqs)
-    assert st == dict(reqs=5, decodes=4, empty=0, dec_work=4 * 768,
+    assert st == dict(reqs=5, decodes=4, empty=0, dec_work=4 * 768, max_dec_k=768,
                       pre_work=512 * 2048 + 512 * 513 / 2, max_q=512, pre_ctx=2560)
+    # the longest decode context, so a route can plan its split count from host sizes alone
+    assert _stats_of([(4096, 1), (256, 1)])["max_dec_k"] == 4096
+    assert _stats_of([(2048, 512)])["max_dec_k"] == 0
 
 
 class _NoSync:

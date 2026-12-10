@@ -88,3 +88,24 @@ def test_a_small_d128_decode_takes_a_split_a_wgp(wgps, want):
     assert pd.plan(2, 2, 128, 544, wgps=wgps) == (want, 2, False)
     assert pd.plan(4, 2, 128, 16, wgps=wgps) == (pd.plan_splits(4, 2), 4, False)
     assert pd.plan(1, 2, 256, 16, wgps=wgps) == (pd.plan_splits(1, 2), 4, False)
+
+
+@pytest.mark.parametrize("max_ctx,want", [(None, None), (1024, 48), (4096, 48), (16384, 48),
+                                           (32768, None), (131072, None)])
+def test_a_small_d256_decode_splits_up_to_16k(max_ctx, want):
+    """hk.ops.paged_decode at head_dim 256 and up to 4 (request, kv head) pairs, when the route
+    knows the step's longest decode context: the treatment head_dim 128 gets -- 2 warps, about
+    one (split, kv head) workgroup a WGP -- up to D256_SPLIT_CTX tokens of context. Measured on a
+    W7900D against the plan below: 1.18x at 4k, 1.20x at 8k, 1.44x at 16k, then level past the
+    bound (1.02x at 32k, 1.00x at 64k and 128k) -- the partials the combine reads and each
+    workgroup's prologue grow with the split count. Without `max_ctx` the plan is what it was: the
+    split count a captured graph keeps."""
+    from hk.ops import paged_decode as pd
+
+    at_ctx = pd.plan(1, 4, 256, 16, wgps=48, max_ctx=max_ctx)
+    plain = pd.plan_splits(1, 4), 4, False
+    assert at_ctx == ((48, 2, False) if want else plain), f"max_ctx={max_ctx}: {at_ctx}"
+    assert pd.plan(1, 4, 256, 16, wgps=48) == plain
+    assert pd.plan(2, 4, 256, 16, wgps=48, max_ctx=4096) == (pd.plan_splits(2, 4), 4, False)
+    assert pd.plan(1, 2, 256, 16, wgps=48, max_ctx=16384) == (48, 2, False)
+    assert pd.plan(1, 4, 128, 16, wgps=48, max_ctx=131072) == (48, 2, True)
